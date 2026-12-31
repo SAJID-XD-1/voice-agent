@@ -1,0 +1,275 @@
+name: Build APK
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Project files banao
+        run: |
+          mkdir -p app/src/main/java/com/voice/agent app/src/main/res/xml
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.voice.agent'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.voice.agent'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <queries>
+                  <intent><action android:name="android.speech.RecognitionService" /></intent>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+              <application android:label="Voice Agent" android:theme="@android:style/Theme.DeviceDefault">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".AgentService" android:exported="true"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data android:name="android.accessibilityservice"
+                          android:resource="@xml/agent" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/xml/agent.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault"
+              android:canRetrieveWindowContent="true"
+              android:canPerformGestures="true" />
+          EOF
+
+          cat > app/src/main/java/com/voice/agent/MainActivity.java <<'EOF'
+          package com.voice.agent;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(48, 200, 48, 48);
+
+                  Button mic = new Button(this);
+                  mic.setText("1. Mic ki ijazat dein");
+                  mic.setOnClickListener(v ->
+                      requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1));
+                  box.addView(mic);
+
+                  Button acc = new Button(this);
+                  acc.setText("2. Accessibility on karein");
+                  acc.setOnClickListener(v ->
+                      startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                  box.addView(acc);
+
+                  setContentView(box);
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/voice/agent/AgentService.java <<'EOF'
+          package com.voice.agent;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.Path;
+          import android.graphics.PixelFormat;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.speech.RecognitionListener;
+          import android.speech.RecognizerIntent;
+          import android.speech.SpeechRecognizer;
+          import android.util.DisplayMetrics;
+          import android.view.Gravity;
+          import android.view.WindowManager;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          import android.widget.Button;
+          import android.widget.Toast;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class AgentService extends AccessibilityService implements RecognitionListener {
+              private SpeechRecognizer recognizer;
+              private Button button;
+              private String pending;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+
+              @Override
+              protected void onServiceConnected() {
+                  recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+                  recognizer.setRecognitionListener(this);
+                  button = new Button(this);
+                  button.setText("MIC");
+                  button.setOnClickListener(v -> listen());
+                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+                  ((WindowManager) getSystemService(WINDOW_SERVICE)).addView(button, p);
+              }
+
+              private void listen() {
+                  Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                      RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN");
+                  recognizer.startListening(i);
+                  say("Sun raha hoon...");
+              }
+
+              private void say(String s) {
+                  Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+              }
+
+              private void run(String cmd) {
+                  say(cmd);
+                  if (pending != null) {
+                      String label = pending;
+                      pending = null;
+                      if (cmd.contains("haan") || cmd.contains("yes")) click(label);
+                      else say("Cancel kar diya");
+                      return;
+                  }
+                  if (cmd.contains("kholo") || cmd.startsWith("open ")) {
+                      openApp(cmd.replace("kholo", "").replace("open ", "").trim());
+                  } else if (cmd.contains("click")) {
+                      String label = cmd.replace("par click karo", "").replace("pe click karo", "")
+                          .replace("click karo", "").replace("click on", "")
+                          .replace("click", "").trim();
+                      if (label.matches(".*(send|delete|pay|bhej).*")) {
+                          pending = label;
+                          say("Pakka? haan ya nahi bolein");
+                          handler.postDelayed(this::listen, 1500);
+                      } else click(label);
+                  } else if (cmd.contains("neeche") || cmd.contains("niche") || cmd.contains("down")) {
+                      swipe(0.75f, 0.25f);
+                  } else if (cmd.contains("upar") || cmd.contains("up")) {
+                      swipe(0.25f, 0.75f);
+                  } else if (cmd.contains("wapas") || cmd.contains("back")) {
+                      performGlobalAction(GLOBAL_ACTION_BACK);
+                  } else if (cmd.contains("home")) {
+                      performGlobalAction(GLOBAL_ACTION_HOME);
+                  } else say("Ye command samajh nahi aayi");
+              }
+
+              private void openApp(String name) {
+                  PackageManager pm = getPackageManager();
+                  Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  String wanted = name.replace(" ", "");
+                  for (ResolveInfo r : pm.queryIntentActivities(main, 0)) {
+                      String label = r.loadLabel(pm).toString().toLowerCase().replace(" ", "");
+                      if (!wanted.isEmpty() && label.contains(wanted)) {
+                          Intent i = pm.getLaunchIntentForPackage(r.activityInfo.packageName);
+                          startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                          return;
+                      }
+                  }
+                  say("App nahi mili: " + name);
+              }
+
+              private void click(String text) {
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root != null && !text.isEmpty()) {
+                      List<AccessibilityNodeInfo> found = root.findAccessibilityNodeInfosByText(text);
+                      for (AccessibilityNodeInfo n : found) {
+                          while (n != null) {
+                              if (n.isClickable()) {
+                                  n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                  return;
+                              }
+                              n = n.getParent();
+                          }
+                      }
+                  }
+                  say("Screen par nahi mila: " + text);
+              }
+
+              private void swipe(float from, float to) {
+                  DisplayMetrics m = getResources().getDisplayMetrics();
+                  Path path = new Path();
+                  path.moveTo(m.widthPixels / 2f, m.heightPixels * from);
+                  path.lineTo(m.widthPixels / 2f, m.heightPixels * to);
+                  dispatchGesture(new GestureDescription.Builder()
+                      .addStroke(new GestureDescription.StrokeDescription(path, 0, 400))
+                      .build(), null, null);
+              }
+
+              @Override
+              public void onResults(Bundle b) {
+                  ArrayList<String> list = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                  if (list != null && !list.isEmpty()) run(list.get(0).toLowerCase());
+              }
+              @Override public void onError(int e) { pending = null; say("Mic error " + e); }
+              @Override public void onReadyForSpeech(Bundle b) {}
+              @Override public void onBeginningOfSpeech() {}
+              @Override public void onRmsChanged(float v) {}
+              @Override public void onBufferReceived(byte[] b) {}
+              @Override public void onEndOfSpeech() {}
+              @Override public void onPartialResults(Bundle b) {}
+              @Override public void onEvent(int t, Bundle b) {}
+              @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
+              @Override public void onInterrupt() {}
+          }
+          EOF
+
+      - name: APK build karo
+        run: gradle assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voice-agent-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
