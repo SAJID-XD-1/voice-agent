@@ -41,8 +41,8 @@ jobs:
                   applicationId 'com.voice.agent'
                   minSdk 26
                   targetSdk 34
-                  versionCode 3
-                  versionName '3.0'
+                  versionCode 5
+                  versionName '5.0'
               }
               signingConfigs { debug { storeFile file('../debug.keystore') } }
           }
@@ -169,7 +169,8 @@ jobs:
           import android.view.WindowManager;
           import android.view.accessibility.AccessibilityEvent;
           import android.view.accessibility.AccessibilityNodeInfo;
-          import android.widget.Button;
+          import android.view.MotionEvent;
+          import android.widget.TextView;
           import java.io.InputStream;
           import java.io.OutputStream;
           import java.net.HttpURLConnection;
@@ -192,7 +193,8 @@ jobs:
 
               private SpeechRecognizer recognizer;
               private TextToSpeech tts;
-              private Button button;
+              private TextView pet;
+              private int lastError;
               private Runnable pending;
               private boolean on, awake;
               private int job;
@@ -200,7 +202,7 @@ jobs:
               private final List<AccessibilityNodeInfo> nodes = new ArrayList<>();
               private final Handler handler = new Handler(Looper.getMainLooper());
               private final Runnable again = this::listen;
-              private final Runnable reset = () -> button.setText(on ? "ON" : "MIC");
+              private final Runnable reset = () -> pet.setText(on ? "😺" : "😴");
 
               @Override
               protected void onServiceConnected() {
@@ -209,21 +211,44 @@ jobs:
                   tts = new TextToSpeech(this, status -> {
                       if (status == TextToSpeech.SUCCESS) tts.setLanguage(new Locale("en", "IN"));
                   });
-                  button = new Button(this);
-                  button.setText("MIC");
-                  button.setOnClickListener(v -> {
-                      on = !on;
-                      awake = on;
-                      stop();
-                      if (on) listen();
-                      else { recognizer.cancel(); tts.stop(); show("Band"); }
-                  });
+                  pet = new TextView(this);
+                  pet.setText("😴");
+                  pet.setTextSize(44);
+                  pet.setContentDescription("Zara");
+                  WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
                   WindowManager.LayoutParams p = new WindowManager.LayoutParams(
-                      WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      WindowManager.LayoutParams.WRAP_CONTENT,
                       WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
                   p.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-                  ((WindowManager) getSystemService(WINDOW_SERVICE)).addView(button, p);
+                  pet.setOnClickListener(v -> {
+                      on = !on;
+                      awake = on;
+                      stop();
+                      recognizer.cancel();
+                      face(on ? "😺" : "😴");
+                      say(on ? "Ji, boliye" : "Theek hai, main so rahi hoon");
+                  });
+                  float[] start = new float[3];
+                  pet.setOnTouchListener((v, e) -> {
+                      if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                          start[0] = e.getRawY();
+                          start[1] = p.y;
+                          start[2] = 0;
+                      } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                          float moved = e.getRawY() - start[0];
+                          if (Math.abs(moved) > 20) start[2] = 1;
+                          if (start[2] == 1) {
+                              p.y = (int) (start[1] + moved);
+                              wm.updateViewLayout(pet, p);
+                          }
+                      } else if (e.getAction() == MotionEvent.ACTION_UP && start[2] == 0) {
+                          v.performClick();
+                      }
+                      return true;
+                  });
+                  wm.addView(pet, p);
               }
 
               private void stop() {
@@ -249,14 +274,14 @@ jobs:
                   if (on) handler.postDelayed(again, delay);
               }
 
-              private void show(String s) {
-                  button.setText(s.length() > 30 ? s.substring(0, 30) : s);
+              private void face(String emoji) {
+                  pet.setText(emoji);
                   handler.removeCallbacks(reset);
                   handler.postDelayed(reset, 4000);
               }
 
               private void say(String s) {
-                  show(s);
+                  face("😸");
                   recognizer.cancel();
                   tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "zara");
                   next(1200);
@@ -291,17 +316,41 @@ jobs:
               private void run(String cmd) {
                   job++;
                   history = "";
-                  show(cmd);
                   if (cmd.matches("home|home jao")) performGlobalAction(GLOBAL_ACTION_HOME);
                   else if (cmd.matches("back|wapas|wapas jao")) performGlobalAction(GLOBAL_ACTION_BACK);
                   else if (cmd.matches("neeche|niche|scroll down")) swipe(0.75f, 0.25f);
                   else if (cmd.matches("upar|oopar|scroll up")) swipe(0.25f, 0.75f);
-                  else if (cmd.matches("(open \\w+)|(\\w+ kholo)")
-                          && openApp(cmd.replace("kholo", "").replace("open ", "").trim())) say("Ji");
-                  else step(cmd, 0, job);
-              }
+                  else if (!local(cmd)) step(cmd, 0, job);
+          }
 
-              private void step(String task, int count, int mine) {
+          private boolean local(String cmd) {
+              if (cmd.matches(".*\\b(aur|and|phir|then)\\b.*")) return false;
+              String app = null;
+              if (cmd.matches(".+ (open karo|open kar do|open|kholo|khol do|chalao)"))
+                  app = cmd.replaceAll(" (open karo|open kar do|open|kholo|khol do|chalao)$", "");
+              else if (cmd.startsWith("open ")) app = cmd.substring(5);
+              if (app != null && openApp(app)) { say("Khol diya"); return true; }
+              AccessibilityNodeInfo root = getRootInActiveWindow();
+              if (root == null) return false;
+              if (cmd.startsWith("likho ") || cmd.startsWith("type ")) {
+                  AccessibilityNodeInfo box = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                  return type(box, cmd.substring(cmd.indexOf(' ') + 1));
+              }
+              boolean send = cmd.matches("send|send karo|bhej do");
+              if (!send && !cmd.matches(".+ (par|pe) click( karo)?|click .+")) return false;
+              String label = send ? "send" : cmd.replaceAll(" (par|pe) click( karo)?$", "")
+                  .replaceAll("^click ", "");
+              List<AccessibilityNodeInfo> found = root.findAccessibilityNodeInfosByText(label);
+              if (found.isEmpty()) return false;
+              AccessibilityNodeInfo node = found.get(0);
+              if (has(label, "send|delete|pay|buy|call|remove|uninstall|confirm")) {
+                  pending = () -> click(node);
+                  say("Pakka? Haan ya nahi?");
+              } else click(node);
+              return true;
+          }
+
+          private void step(String task, int count, int mine) {
                   if (mine != job) return;
                   SharedPreferences cfg = getSharedPreferences("cfg", MODE_PRIVATE);
                   String key = cfg.getString("key", "");
@@ -318,18 +367,34 @@ jobs:
                   String prompt = "TASK: " + task + "\nDONE SO FAR: " + history
                       + "\nAPP: " + app + "\nSCREEN:\n" + screen;
                   String model = cfg.getString("model", "gemini-3.5-flash-lite");
-                  show("Soch rahi hoon");
+                  face("🤔");
                   new Thread(() -> {
                       try {
-                          JSONObject a = ask(key, model, prompt);
+                          JSONObject a = askAny(key, model, prompt);
                           handler.post(() -> act(a, task, count, mine));
                       } catch (Exception e) {
-                          handler.post(() -> { if (mine == job) say("AI error " + e.getMessage()); });
+                          handler.post(() -> { if (mine == job) say("429".equals(e.getMessage()) ? "AI ki free limit khatam ho gayi"
+                                  : "AI abhi jawab nahi de raha, thori dair baad koshish karein"); });
                       }
                   }).start();
               }
 
-              private boolean read(AccessibilityNodeInfo n, StringBuilder out) {
+              private JSONObject askAny(String key, String model, String prompt) throws Exception {
+              String[] models = {model, "gemini-3.1-flash-lite", "gemini-3.6-flash"};
+              Exception last = null;
+              for (String m : models) {
+                  try {
+                      return ask(key, m, prompt);
+                  } catch (Exception e) {
+                      last = e;
+                      String code = String.valueOf(e.getMessage());
+                      if (code.equals("400") || code.equals("401") || code.equals("403")) break;
+                  }
+              }
+              throw last;
+          }
+
+          private boolean read(AccessibilityNodeInfo n, StringBuilder out) {
                   if (n == null || !n.isVisibleToUser()) return true;
                   if (n.isPassword()) return false;
                   CharSequence t = n.getText() != null ? n.getText() : n.getContentDescription();
@@ -355,8 +420,8 @@ jobs:
                   HttpURLConnection c = (HttpURLConnection) new URL(
                       "https://generativelanguage.googleapis.com/v1beta/models/" + model
                       + ":generateContent").openConnection();
-                  c.setConnectTimeout(30000);
-                  c.setReadTimeout(30000);
+                  c.setConnectTimeout(10000);
+                  c.setReadTimeout(20000);
                   c.setRequestProperty("Content-Type", "application/json");
                   c.setRequestProperty("x-goog-api-key", key);
                   c.setDoOutput(true);
@@ -404,7 +469,7 @@ jobs:
                       else if (action.equals("home")) performGlobalAction(GLOBAL_ACTION_HOME);
                       else ok = false;
                       history += action + " " + text + " " + label + (ok ? "; " : " (failed); ");
-                      handler.postDelayed(() -> step(task, count + 1, mine), 1800);
+                      handler.postDelayed(() -> step(task, count + 1, mine), 900);
                   };
                   boolean risky = a.optBoolean("risky") || (action.equals("click")
                       && has(label, "send|delete|pay|buy|call|remove|uninstall|confirm"));
@@ -464,8 +529,10 @@ jobs:
               @Override
               public void onResults(Bundle b) {
                   ArrayList<String> list = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                  next(1200);
-                  if (list != null && !list.isEmpty()) heard(list.get(0).toLowerCase());
+                  next(300);
+                  if (list != null && !list.isEmpty()) {
+                  heard(list.get(0).toLowerCase());
+              }
               }
 
               @Override
@@ -475,11 +542,16 @@ jobs:
                   boolean quiet = e == SpeechRecognizer.ERROR_NO_MATCH
                       || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                       || e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY;
-                  if (!quiet) show("Mic error " + e);
+                  if (!quiet) {
+                      face("🙀");
+                      if (e != lastError) tts.speak("Mic ya internet mein masla hai",
+                          TextToSpeech.QUEUE_FLUSH, null, "zara");
+                      lastError = e;
+                  }
                   next(quiet ? 600 : 3000);
               }
 
-              @Override public void onReadyForSpeech(Bundle b) {}
+              @Override public void onReadyForSpeech(Bundle b) { lastError = 0; if (on) face("😻"); }
               @Override public void onBeginningOfSpeech() {}
               @Override public void onRmsChanged(float v) {}
               @Override public void onBufferReceived(byte[] b) {}
@@ -498,3 +570,4 @@ jobs:
         with:
           name: voice-agent-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          
